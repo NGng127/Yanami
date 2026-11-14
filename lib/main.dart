@@ -7,6 +7,14 @@ import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 import 'dart:async';
 
+void _scheduleControllerDispose(Iterable<ChangeNotifier?> controllers) {
+  Future<void>.delayed(const Duration(milliseconds: 400), () {
+    for (final controller in controllers) {
+      controller?.dispose();
+    }
+  });
+}
+
 void main() => runApp(const MyApp());
 
 class ThemeController extends ChangeNotifier {
@@ -106,13 +114,12 @@ class _MainScreenState extends State<MainScreen> {
                 PopupMenuButton<String>(
                   icon: const Icon(Icons.sort),
                   tooltip: '排序方式',
-                  onSelected: (value) {
-                    if (value == 'start') _recordKey.currentState?.sortByStartTime();
-                    else if (value == 'end') _recordKey.currentState?.sortByEndTime();
-                  },
-                  itemBuilder: (context) => [
-                    const PopupMenuItem(value: 'start', child: Text('按开始时间排序')),
-                    const PopupMenuItem(value: 'end', child: Text('按结束时间排序')),
+                  onSelected: (value) => _recordKey.currentState?.setSortMode(value),
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(value: 'startAsc', child: Text('按观看时间正序')),
+                    PopupMenuItem(value: 'startDesc', child: Text('按观看时间倒序')),
+                    PopupMenuItem(value: 'endAsc', child: Text('按结束时间正序')),
+                    PopupMenuItem(value: 'endDesc', child: Text('按结束时间倒序')),
                   ],
                 ),
               ]
@@ -138,7 +145,7 @@ class _MainScreenState extends State<MainScreen> {
   }
 }
 
-// ==================== 通用：Bangumi 搜索（支持类型切换） ====================
+// ==================== Bangumi 搜索 ====================
 Future<List<Map<String, dynamic>>> searchBangumi(String keyword, {int type = 2}) async {
   try {
     final response = await http.post(
@@ -293,6 +300,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildQuarterButton(int year, int quarter, String name, StateSetter setStateSheet) {
     bool isSelected = (_selectedYear == year && _selectedQuarter == quarter);
+    final cs = Theme.of(context).colorScheme;
     return Expanded(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -303,8 +311,8 @@ class _HomePageState extends State<HomePage> {
             Navigator.pop(context);
           },
           style: ElevatedButton.styleFrom(
-            backgroundColor: isSelected ? const Color(0xFF366CB6) : Colors.grey[200],
-            foregroundColor: isSelected ? Colors.white : Colors.black,
+            backgroundColor: isSelected ? const Color(0xFF366CB6) : cs.surfaceContainerHighest,
+            foregroundColor: isSelected ? Colors.white : cs.onSurface,
             padding: const EdgeInsets.symmetric(vertical: 8),
             elevation: 0,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -442,8 +450,6 @@ class _HomePageState extends State<HomePage> {
                                   ),
                                 ),
                                 onTap: () {
-                                  // 不再关闭搜索 Dialog 后立即打开 BottomSheet。
-                                  // 详情直接在当前 Dialog 内切换，避免两个 Route/Overlay 连续切换导致卡死。
                                   setStateSearch(() => selectedItem = item);
                                 },
                               ),
@@ -548,7 +554,7 @@ class _HomePageState extends State<HomePage> {
                                     runSpacing: 4,
                                     children: [
                                       if ((anime['date'] ?? '').toString().isNotEmpty)
-                                        _buildTag(anime['date'], const Color(0xFF366CB6)),
+                                        _buildTag(anime['date'].toString(), const Color(0xFF366CB6)),
                                       if ((anime['score'] ?? 0) > 0)
                                         _buildTag('★ ${anime['score']}', Colors.amber[800]!),
                                       if ((anime['rank'] ?? 0) > 0)
@@ -597,7 +603,7 @@ class _HomePageState extends State<HomePage> {
         },
       ),
     );
-    searchCtrl.dispose();
+    _scheduleControllerDispose([searchCtrl]);
   }
 
   String _resolveCoverUrl(String raw) {
@@ -609,6 +615,7 @@ class _HomePageState extends State<HomePage> {
 
   void _showAnimeDetail(Map<String, dynamic> anime) {
     String coverUrl = _resolveCoverUrl(anime['cover']?.toString() ?? '');
+    final cs = Theme.of(context).colorScheme;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -626,8 +633,8 @@ class _HomePageState extends State<HomePage> {
                 ClipRRect(
                   borderRadius: BorderRadius.circular(12),
                   child: coverUrl.isNotEmpty
-                      ? Image.network(coverUrl, width: 120, height: 170, fit: BoxFit.cover, headers: {'Referer': 'https://acgntaiwan.github.io/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => Container(width: 120, height: 170, color: Colors.grey[200], child: const Icon(Icons.image, size: 50, color: Colors.grey)))
-                      : Container(width: 120, height: 170, color: Colors.grey[200], child: const Icon(Icons.image, size: 50, color: Colors.grey)),
+                      ? Image.network(coverUrl, width: 120, height: 170, fit: BoxFit.cover, headers: {'Referer': 'https://acgntaiwan.github.io/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => Container(width: 120, height: 170, color: cs.surfaceContainerHighest, child: const Icon(Icons.image, size: 50, color: Colors.grey)))
+                      : Container(width: 120, height: 170, color: cs.surfaceContainerHighest, child: const Icon(Icons.image, size: 50, color: Colors.grey)),
                 ),
                 const SizedBox(width: 16),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -643,7 +650,7 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 24),
               const Text('简介', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              Text(anime['description'] ?? '暂无简介', style: TextStyle(fontSize: 14, height: 1.6, color: Theme.of(context).colorScheme.onSurface)),
+              Text(anime['description'] ?? '暂无简介', style: TextStyle(fontSize: 14, height: 1.6, color: cs.onSurface)),
             ]),
           ),
         ),
@@ -653,6 +660,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -661,11 +669,11 @@ class _HomePageState extends State<HomePage> {
           borderRadius: BorderRadius.circular(12),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), boxShadow: [BoxShadow(color: Colors.black.withAlpha(15), blurRadius: 6)]),
+            decoration: BoxDecoration(color: cs.surface, borderRadius: BorderRadius.circular(12), boxShadow: [BoxShadow(color: Colors.black.withAlpha(15), blurRadius: 6)]),
             child: Row(children: [
-              Icon(Icons.search, color: Colors.grey[500]),
+              Icon(Icons.search, color: cs.onSurfaceVariant),
               const SizedBox(width: 8),
-              Text('搜索番剧查看 Bangumi 评分', style: TextStyle(color: Colors.grey[500], fontSize: 14)),
+              Text('搜索番剧查看 Bangumi 评分', style: TextStyle(color: cs.onSurfaceVariant, fontSize: 14)),
             ]),
           ),
         ),
@@ -692,7 +700,7 @@ class _HomePageState extends State<HomePage> {
           ]),
         ]),
         const SizedBox(height: 4),
-        Text(_animeList.isEmpty ? '点击标题选年份季度，或直接点按钮获取' : '共 ${_animeList.length} 部作品', style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+        Text(_animeList.isEmpty ? '点击标题选年份季度，或直接点按钮获取' : '共 ${_animeList.length} 部作品', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
@@ -707,8 +715,8 @@ class _HomePageState extends State<HomePage> {
           Container(
             padding: const EdgeInsets.all(12),
             margin: const EdgeInsets.only(bottom: 16),
-            decoration: BoxDecoration(color: Colors.red[50], borderRadius: BorderRadius.circular(8)),
-            child: Row(children: [const Icon(Icons.error_outline, color: Colors.red), const SizedBox(width: 8), Expanded(child: Text(_errorMessage!, style: const TextStyle(color: Colors.red)))]),
+            decoration: BoxDecoration(color: cs.errorContainer, borderRadius: BorderRadius.circular(8)),
+            child: Row(children: [Icon(Icons.error_outline, color: cs.onErrorContainer), const SizedBox(width: 8), Expanded(child: Text(_errorMessage!, style: TextStyle(color: cs.onErrorContainer)))]),
           ),
         if (_animeList.isEmpty && !_isLoading && _errorMessage == null)
           const Center(child: Padding(padding: EdgeInsets.symmetric(vertical: 60), child: Column(children: [Icon(Icons.auto_awesome, size: 60, color: Colors.grey), SizedBox(height: 16), Text('点击标题选年份季度，再点按钮获取', style: TextStyle(color: Colors.grey))]))),
@@ -719,6 +727,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildAnimeCard(Map<String, dynamic> anime) {
     String coverUrl = _resolveCoverUrl(anime['cover']?.toString() ?? '');
+    final cs = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 2,
@@ -731,7 +740,7 @@ class _HomePageState extends State<HomePage> {
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Container(
               width: 70, height: 95,
-              decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(8)),
+              decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
               child: coverUrl.isNotEmpty
                   ? ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(coverUrl, fit: BoxFit.cover, headers: {'Referer': 'https://acgntaiwan.github.io/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => const Icon(Icons.image, size: 35, color: Colors.grey)))
                   : const Icon(Icons.image, size: 35, color: Colors.grey),
@@ -745,7 +754,7 @@ class _HomePageState extends State<HomePage> {
                 if ((anime['studio'] ?? '').toString().isNotEmpty) _buildTag(anime['studio'], Colors.grey[700]!),
               ]),
               const SizedBox(height: 4),
-              Text(anime['description'] ?? '暂无简介', style: TextStyle(fontSize: 12, color: Colors.grey[600]), maxLines: 2, overflow: TextOverflow.ellipsis),
+              Text(anime['description'] ?? '暂无简介', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant), maxLines: 2, overflow: TextOverflow.ellipsis),
             ])),
             const Icon(Icons.chevron_right, color: Colors.grey, size: 20),
           ]),
@@ -833,6 +842,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
               if (map['status'] == '已看完') map['isFinished'] = true;
               if (map['status'] != '已看完') map['isFinished'] = false;
               map['category'] = map['category']?.toString() ?? '番剧';
+              map['isFavorite'] = map['isFavorite'] == true;
               map['volumes'] = map['volumes'] is List ? [for (int i = 0; i < map['volumes'].length; i++) _normalizeVolume(map['volumes'][i], i)] : <Map<String, dynamic>>[];
               map['title'] = map['title']?.toString() ?? '';
               map['subtitle'] = map['subtitle']?.toString() ?? (map['category'] == '番剧' ? '0集 00:00:00' : '未开始');
@@ -869,36 +879,85 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
     await prefs.setString('animeList', jsonEncode(_animeList));
   }
 
-  void sortByStartTime() {
-    setState(() {
-      _animeList.sort((a, b) {
-        List sA = a['sessions'] ?? [], sB = b['sessions'] ?? [];
-        String tA = sA.isNotEmpty ? (sA.first['start'] ?? '') : '';
-        String tB = sB.isNotEmpty ? (sB.first['start'] ?? '') : '';
-        if (tA.isEmpty && tB.isEmpty) return 0;
-        if (tA.isEmpty) return 1;
-        if (tB.isEmpty) return -1;
-        return (DateTime.tryParse(tA) ?? DateTime(1900)).compareTo(DateTime.tryParse(tB) ?? DateTime(1900));
-      });
-    });
-    _saveData();
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已按开始时间排序'), duration: Duration(milliseconds: 800)));
+  String _sortMode = 'none';
+
+  static const Map<String, String> _sortLabels = {
+    'startAsc': '观看时间正序',
+    'startDesc': '观看时间倒序',
+    'endAsc': '结束时间正序',
+    'endDesc': '结束时间倒序',
+  };
+
+  void setSortMode(String mode) {
+    setState(() => _sortMode = mode);
+    final label = _sortLabels[mode];
+    if (label != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已按$label排序'), duration: const Duration(milliseconds: 800)),
+      );
+    }
   }
 
-  void sortByEndTime() {
-    setState(() {
-      _animeList.sort((a, b) {
-        List sA = a['sessions'] ?? [], sB = b['sessions'] ?? [];
-        String tA = sA.isNotEmpty ? (sA.last['end'] ?? '') : '';
-        String tB = sB.isNotEmpty ? (sB.last['end'] ?? '') : '';
-        if (tA.isEmpty && tB.isEmpty) return 0;
-        if (tA.isEmpty) return 1;
-        if (tB.isEmpty) return -1;
-        return (DateTime.tryParse(tB) ?? DateTime(1900)).compareTo(DateTime.tryParse(tA) ?? DateTime(1900));
-      });
+  /// 一条记录可能有多段观看记录：观看时间取最早的一段，结束时间取最晚的一段。
+  DateTime? _firstStart(Map<String, dynamic> anime) {
+    DateTime? best;
+    for (final session in (anime['sessions'] as List?) ?? const <dynamic>[]) {
+      if (session is! Map) continue;
+      final value = DateTime.tryParse(session['start']?.toString() ?? '');
+      if (value == null) continue;
+      if (best == null || value.isBefore(best)) best = value;
+    }
+    return best;
+  }
+
+  DateTime? _lastEnd(Map<String, dynamic> anime) {
+    DateTime? best;
+    for (final session in (anime['sessions'] as List?) ?? const <dynamic>[]) {
+      if (session is! Map) continue;
+      final value = DateTime.tryParse(session['end']?.toString() ?? '');
+      if (value == null) continue;
+      if (best == null || value.isAfter(best)) best = value;
+    }
+    return best;
+  }
+
+  /// 没有日期的记录不分正序倒序，一律排在最后。
+  int _compareDate(DateTime? a, DateTime? b, {required bool ascending}) {
+    if (a == null && b == null) return 0;
+    if (a == null) return 1;
+    if (b == null) return -1;
+    return ascending ? a.compareTo(b) : b.compareTo(a);
+  }
+
+  int _compareBySortMode(Map<String, dynamic> a, Map<String, dynamic> b) {
+    switch (_sortMode) {
+      case 'startAsc':
+        return _compareDate(_firstStart(a), _firstStart(b), ascending: true);
+      case 'startDesc':
+        return _compareDate(_firstStart(a), _firstStart(b), ascending: false);
+      case 'endAsc':
+        return _compareDate(_lastEnd(a), _lastEnd(b), ascending: true);
+      case 'endDesc':
+        return _compareDate(_lastEnd(a), _lastEnd(b), ascending: false);
+      default:
+        return 0;
+    }
+  }
+
+  /// 收藏置顶 + 当前排序。List.sort 不稳定，所以用原始下标兜底，保证同键记录顺序不乱跳。
+  List<Map<String, dynamic>> _orderForDisplay(List<Map<String, dynamic>> source) {
+    final entries = <({int index, Map<String, dynamic> anime})>[
+      for (var i = 0; i < source.length; i++) (index: i, anime: source[i]),
+    ];
+    entries.sort((a, b) {
+      final favoriteA = a.anime['isFavorite'] == true;
+      final favoriteB = b.anime['isFavorite'] == true;
+      if (favoriteA != favoriteB) return favoriteA ? -1 : 1;
+      final byMode = _compareBySortMode(a.anime, b.anime);
+      if (byMode != 0) return byMode;
+      return a.index.compareTo(b.index);
     });
-    _saveData();
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已按结束时间排序'), duration: Duration(milliseconds: 800)));
+    return [for (final entry in entries) entry.anime];
   }
 
   Future<void> _showAnimeSearchDialog({
@@ -913,6 +972,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
     bool isSearching = false;
     String? searchError;
     final int searchType = category == '番剧' ? 2 : 1;
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
 
     await showDialog(
       context: context,
@@ -961,7 +1021,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                                     if (item['description'].toString().isNotEmpty) descController.text = item['description'];
                                   });
                                   Navigator.pop(context);
-                                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已导入《${item['title']}》'), duration: const Duration(milliseconds: 800)));
+                                  messenger.showSnackBar(SnackBar(content: Text('已导入《${item['title']}》'), duration: const Duration(milliseconds: 800)));
                                 },
                               ),
                             );
@@ -975,6 +1035,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
         },
       ),
     );
+    _scheduleControllerDispose([searchCtrl]);
   }
 
   Future<String?> _showAnimeProgressPicker(BuildContext context, String currentProgress, {String title = ''}) async {
@@ -999,7 +1060,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
     String dateText(DateTime date) =>
         '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
-    final future = showDialog<String>(
+    final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setStateDialog) => AlertDialog(
@@ -1104,19 +1165,15 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                 await prefs.setString('dailyLogs', jsonEncode(logs));
               }
 
+              if (!dialogContext.mounted) return;
               Navigator.pop(dialogContext, '${ep.isNotEmpty ? ep : "0"}集 $h:$m:$sec');
             }, child: const Text('确定')),
           ],
         ),
       ),
-    ).whenComplete(() {
-      epCtrl.dispose();
-      hCtrl.dispose();
-      mCtrl.dispose();
-      sCtrl.dispose();
-      durationCtrl.dispose();
-    });
-    return future;
+    );
+    _scheduleControllerDispose([epCtrl, hCtrl, mCtrl, sCtrl, durationCtrl]);
+    return result;
   }
 
   Future<String?> _showNovelProgressPicker(BuildContext context, String currentProgress) async {
@@ -1129,7 +1186,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
 
     final volCtrl = TextEditingController(text: volume);
     final chapCtrl = TextEditingController(text: chapter);
-    final future = showDialog<String>(
+    final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('设置阅读进度'),
@@ -1158,32 +1215,12 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
           }, child: const Text('确定')),
         ],
       ),
-    ).whenComplete(() {
-      volCtrl.dispose();
-      chapCtrl.dispose();
-    });
-    return future;
+    );
+    _scheduleControllerDispose([volCtrl, chapCtrl]);
+    return result;
   }
 
   static const List<String> _volumeStatuses = ['未开始', '阅读中', '已读', '弃读'];
-
-  IconData _volumeStatusIcon(String status) {
-    switch (status) {
-      case '阅读中': return Icons.menu_book;
-      case '已读': return Icons.check_circle;
-      case '弃读': return Icons.remove_circle;
-      default: return Icons.radio_button_unchecked;
-    }
-  }
-
-  Color _volumeStatusColor(String status) {
-    switch (status) {
-      case '阅读中': return Colors.blue;
-      case '已读': return Colors.green;
-      case '弃读': return Colors.grey;
-      default: return Colors.grey.shade500;
-    }
-  }
 
   Map<String, dynamic> _normalizeVolume(dynamic raw, int index) {
     final v = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
@@ -1276,12 +1313,49 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
     );
   }
 
+  Widget _buildStatusSelector({required String value, required ValueChanged<String> onChanged}) {
+    return DropdownButtonFormField<String>(
+      initialValue: value,
+      decoration: const InputDecoration(labelText: '观看状态', border: OutlineInputBorder()),
+      items: _watchStatuses
+          .map((s) => DropdownMenuItem(
+                value: s,
+                child: Row(children: [
+                  Icon(_statusIcon(s), size: 20, color: _statusColor(s)),
+                  const SizedBox(width: 8),
+                  Text(s),
+                ]),
+              ))
+          .toList(),
+      onChanged: (val) {
+        if (val != null) onChanged(val);
+      },
+    );
+  }
+
+  Widget _buildFavoriteTile({required bool value, required ValueChanged<bool> onChanged}) {
+    return CheckboxListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      value: value,
+      onChanged: (checked) => onChanged(checked ?? false),
+      controlAffinity: ListTileControlAffinity.leading,
+      secondary: Icon(
+        value ? Icons.star : Icons.star_border,
+        color: value ? Colors.amber[700] : Colors.grey,
+      ),
+      title: const Text('收藏', style: TextStyle(fontSize: 14)),
+      subtitle: const Text('收藏的条目会在记录页置顶显示', style: TextStyle(fontSize: 12)),
+    );
+  }
+
   Future<void> _addAnime() async {
     final TextEditingController titleController = TextEditingController();
     final TextEditingController subtitleController = TextEditingController(text: '0集 00:00:00');
     final TextEditingController coverController = TextEditingController();
     final TextEditingController descController = TextEditingController();
     String status = '想看';
+    bool isFavorite = false;
     String category = '番剧';
     List<Map<String, dynamic>> volumes = [];
     List<Map<String, TextEditingController>> sessions = [{'start': TextEditingController(), 'end': TextEditingController()}];
@@ -1322,14 +1396,10 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                   ),
                 ]),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: status,
-                  decoration: const InputDecoration(labelText: '观看状态', border: OutlineInputBorder()),
-                  items: _watchStatuses.map((s) => DropdownMenuItem(value: s, child: Row(children: [Icon(_statusIcon(s), size: 20, color: _statusColor(s)), const SizedBox(width: 8), Text(s)]))).toList(),
-                  onChanged: (val) { if (val != null) setStateDialog(() => status = val); },
-                ),
-                const SizedBox(height: 12),
-                const SizedBox(height: 12),
+                _buildStatusSelector(value: status, onChanged: (val) => setStateDialog(() => status = val)),
+                const SizedBox(height: 4),
+                _buildFavoriteTile(value: isFavorite, onChanged: (val) => setStateDialog(() => isFavorite = val)),
+                const SizedBox(height: 4),
                 if (category == '番剧')
                   InkWell(
                     onTap: () async {
@@ -1363,11 +1433,10 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                const SizedBox(height: 8),
                 if (coverController.text.isNotEmpty)
                   Center(child: ClipRRect(borderRadius: BorderRadius.circular(6), child: Image.network(coverController.text, width: 80, height: 110, fit: BoxFit.cover, headers: {'Referer': 'https://bgm.tv/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => const Icon(Icons.image, size: 40, color: Colors.grey)))),
                 if (descController.text.isNotEmpty)
-                  Padding(padding: const EdgeInsets.only(top: 8), child: Text(descController.text, style: TextStyle(fontSize: 12, color: Colors.grey[600]), maxLines: 3, overflow: TextOverflow.ellipsis)),
+                  Padding(padding: const EdgeInsets.only(top: 8), child: Text(descController.text, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant), maxLines: 3, overflow: TextOverflow.ellipsis)),
                 const SizedBox(height: 8),
                 Center(child: TextButton.icon(onPressed: () async {
                   final ImagePicker picker = ImagePicker();
@@ -1411,6 +1480,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                       'description': descController.text,
                       'isFinished': status == '已看完',
                       'status': status,
+                      'isFavorite': isFavorite,
                       'category': category,
                       'volumes': [for (int i = 0; i < volumes.length; i++) _normalizeVolume(volumes[i], i)],
                       'sessions': sessionData,
@@ -1425,15 +1495,13 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
         },
       ),
     );
-    titleController.dispose();
-    subtitleController.dispose();
-    coverController.dispose();
-    descController.dispose();
-    for (final session in sessions) {
-      session['start']?.dispose();
-      session['end']?.dispose();
-    }
-
+    _scheduleControllerDispose([
+      titleController,
+      subtitleController,
+      coverController,
+      descController,
+      for (final session in sessions) ...[session['start'], session['end']],
+    ]);
   }
 
   Future<void> _editAnime(int index) async {
@@ -1444,6 +1512,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
     String status = _watchStatuses.contains(_animeList[index]['status']?.toString())
         ? _animeList[index]['status'].toString()
         : ((_animeList[index]['isFinished'] ?? false) ? '已看完' : '想看');
+    bool isFavorite = _animeList[index]['isFavorite'] == true;
     String category = _animeList[index]['category'] ?? '番剧';
     List<Map<String, dynamic>> volumes = (_animeList[index]['volumes'] is List)
         ? [for (int i = 0; i < (_animeList[index]['volumes'] as List).length; i++) _normalizeVolume((_animeList[index]['volumes'] as List)[i], i)]
@@ -1484,6 +1553,10 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                   }),
                 ]),
                 const SizedBox(height: 12),
+                _buildStatusSelector(value: status, onChanged: (val) => setStateDialog(() => status = val)),
+                const SizedBox(height: 4),
+                _buildFavoriteTile(value: isFavorite, onChanged: (val) => setStateDialog(() => isFavorite = val)),
+                const SizedBox(height: 4),
                 if (category == '番剧')
                   InkWell(
                     onTap: () async {
@@ -1517,11 +1590,10 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                const SizedBox(height: 8),
                 if (coverController.text.isNotEmpty)
-                  Center(child: ClipRRect(borderRadius: BorderRadius.circular(6), child: coverController.text.startsWith('http') ? Image.network(coverController.text, width: 80, height: 110, fit: BoxFit.cover, headers: {'Referer': 'https://bgm.tv/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => const Icon(Icons.image, size: 40, color: Colors.grey)) : Image.file(File(coverController.text), width: 80, height: 110, fit: BoxFit.cover))),
+                  Center(child: ClipRRect(borderRadius: BorderRadius.circular(6), child: coverController.text.startsWith('http') ? Image.network(coverController.text, width: 80, height: 110, fit: BoxFit.cover, headers: {'Referer': 'https://bgm.tv/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => const Icon(Icons.image, size: 40, color: Colors.grey)) : Image.file(File(coverController.text), width: 80, height: 110, fit: BoxFit.cover, errorBuilder: (c, e, s) => const Icon(Icons.image, size: 40, color: Colors.grey)))),
                 if (descController.text.isNotEmpty)
-                  Padding(padding: const EdgeInsets.only(top: 8), child: Text(descController.text, style: TextStyle(fontSize: 12, color: Colors.grey[600]), maxLines: 3, overflow: TextOverflow.ellipsis)),
+                  Padding(padding: const EdgeInsets.only(top: 8), child: Text(descController.text, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant), maxLines: 3, overflow: TextOverflow.ellipsis)),
                 Center(child: TextButton.icon(onPressed: () async {
                   final ImagePicker picker = ImagePicker();
                   final XFile? image = await picker.pickImage(source: ImageSource.gallery);
@@ -1563,6 +1635,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                     _animeList[index]['description'] = descController.text;
                     _animeList[index]['isFinished'] = status == '已看完';
                     _animeList[index]['status'] = status;
+                    _animeList[index]['isFavorite'] = isFavorite;
                     _animeList[index]['category'] = category;
                     _animeList[index]['volumes'] = [for (int i = 0; i < volumes.length; i++) _normalizeVolume(volumes[i], i)];
                     _animeList[index]['sessions'] = sessionData;
@@ -1576,15 +1649,13 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
         },
       ),
     );
-    titleController.dispose();
-    subtitleController.dispose();
-    coverController.dispose();
-    descController.dispose();
-    for (final session in sessions) {
-      session['start']?.dispose();
-      session['end']?.dispose();
-    }
-
+    _scheduleControllerDispose([
+      titleController,
+      subtitleController,
+      coverController,
+      descController,
+      for (final session in sessions) ...[session['start'], session['end']],
+    ]);
   }
 
   void _deleteAnime(int index) {
@@ -1603,7 +1674,8 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
 
   @override
   Widget build(BuildContext context) {
-    List<Map<String, dynamic>> displayList = _animeList.where((anime) {
+    final cs = Theme.of(context).colorScheme;
+    final filtered = _animeList.where((anime) {
       if (_categoryFilter != '全部' && anime['category'] != _categoryFilter) return false;
       if (_searchKeyword.isNotEmpty) {
         String title = anime['title'].toString().toLowerCase();
@@ -1616,6 +1688,8 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
       if (_filterMode > 0) return status == _filterNames[_filterMode];
       return true;
     }).toList();
+    // 收藏项永远置顶，其余按当前排序方式排列。
+    final List<Map<String, dynamic>> displayList = _orderForDisplay(filtered);
 
     return Scaffold(
       body: Stack(
@@ -1626,6 +1700,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
             itemBuilder: (context, index) {
               final anime = displayList[index];
               final originalIndex = _animeList.indexOf(anime);
+              final isFav = anime['isFavorite'] == true;
               String coverUrl = anime['cover'] ?? '';
               List<dynamic> volumes = anime['volumes'] ?? [];
               List<dynamic> sessions = anime['sessions'] ?? [];
@@ -1647,8 +1722,8 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                       width: _coverWidths[_coverSizeIndex],
                       height: _coverHeights[_coverSizeIndex],
                       child: coverUrl.isNotEmpty
-                          ? ClipRRect(borderRadius: BorderRadius.circular(8), child: coverUrl.startsWith('http') ? Image.network(coverUrl, fit: BoxFit.cover, headers: {'Referer': 'https://bgm.tv/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => const Icon(Icons.star, color: Colors.orange)) : Image.file(File(coverUrl), fit: BoxFit.cover, errorBuilder: (c, e, s) => const Icon(Icons.star, color: Colors.orange)))
-                          : Container(decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(8)), child: const Icon(Icons.star, color: Colors.orange)),
+                          ? ClipRRect(borderRadius: BorderRadius.circular(8), child: coverUrl.startsWith('http') ? Image.network(coverUrl, fit: BoxFit.cover, headers: {'Referer': 'https://bgm.tv/', 'User-Agent': 'Mozilla/5.0'}, errorBuilder: (c, e, s) => const Icon(Icons.movie_outlined, color: Colors.grey)) : Image.file(File(coverUrl), fit: BoxFit.cover, errorBuilder: (c, e, s) => const Icon(Icons.movie_outlined, color: Colors.grey)))
+                          : Container(decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)), child: const Icon(Icons.movie_outlined, color: Colors.grey)),
                     ),
                     const SizedBox(width: 16),
                     Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1675,7 +1750,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                           Text(status, style: TextStyle(fontSize: 14, color: color, fontWeight: FontWeight.w600)),
                           if (status != '已看完') ...[
                             const SizedBox(width: 10),
-                            Expanded(child: Text(anime['subtitle'], style: TextStyle(fontSize: 14, color: Colors.grey[600]), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                            Expanded(child: Text(anime['subtitle'], style: TextStyle(fontSize: 14, color: cs.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis)),
                           ],
                         ]);
                       }),
@@ -1696,6 +1771,22 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                       ),
                     ],
                     ])),
+                    IconButton(
+                      tooltip: isFav ? '取消收藏' : '收藏（置顶）',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        isFav ? Icons.star : Icons.star_border,
+                        color: isFav ? Colors.amber[700] : Colors.grey,
+                      ),
+                      onPressed: () {
+                        setState(() => _animeList[originalIndex]['isFavorite'] = !isFav);
+                        _saveData();
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                          content: Text(isFav ? '已取消收藏' : '已收藏'),
+                          duration: const Duration(milliseconds: 800),
+                        ));
+                      },
+                    ),
                     PopupMenuButton<String>(
                       tooltip: '修改观看状态',
                       icon: const Icon(Icons.more_vert, color: Colors.grey),
@@ -1731,9 +1822,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                       onSelected: (_) => setState(() => _categoryFilter = cat),
                       selectedColor: const Color(0xFF366CB6),
                       labelStyle: TextStyle(
-                        color: selected
-                            ? Colors.white
-                            : Theme.of(context).colorScheme.onSurface,
+                        color: selected ? Colors.white : cs.onSurface,
                         fontWeight: selected ? FontWeight.bold : FontWeight.normal,
                       ),
                     ),
@@ -1746,7 +1835,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                 decoration: InputDecoration(
                   hintText: '搜索番剧名字或进度',
                   prefixIcon: const Icon(Icons.search),
-                  filled: true, fillColor: Colors.white,
+                  filled: true, fillColor: cs.surface,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
                   contentPadding: const EdgeInsets.symmetric(vertical: 0),
                 ),
@@ -1754,11 +1843,11 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
               const SizedBox(height: 12),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 Card(
-                  elevation: 4, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)), color: Colors.white,
+                  elevation: 4, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)), color: cs.surface,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(20),
                     onTap: () {
-                      setState(() => _coverSizeIndex = (_coverSizeIndex + 1) % 3);
+                      setState(() => _coverSizeIndex = (_coverSizeIndex + 1) % _coverWidths.length);
                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已切换为：${_sizeNames[_coverSizeIndex]}'), duration: const Duration(milliseconds: 800), behavior: SnackBarBehavior.floating, width: 150));
                     },
                     child: Padding(
@@ -1772,9 +1861,10 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
                   ),
                 ),
                 FloatingActionButton.small(
-                  heroTag: 'filterBtn', backgroundColor: Colors.white, foregroundColor: const Color(0xFF366CB6), elevation: 4,
+                  heroTag: 'filterBtn', backgroundColor: cs.surface, foregroundColor: const Color(0xFF366CB6), elevation: 4,
                   onPressed: () {
-                    setState(() => _filterMode = (_filterMode + 1) % 3);
+                    // 之前用 % 3，导致"已看完/弃番"永远选不到。
+                    setState(() => _filterMode = (_filterMode + 1) % _filterNames.length);
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('筛选：${_filterNames[_filterMode]}'), duration: const Duration(milliseconds: 800), behavior: SnackBarBehavior.floating, width: 180));
                   },
                   child: Icon(_filterIcons[_filterMode]),
@@ -1878,9 +1968,11 @@ class ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  void _editText(String key, String title) {
+  // 之前这里创建的控制器从未 dispose，每改一次名字/签名泄漏一个。
+  // 现在把 dispose 挪到方法体末尾，并用 _scheduleControllerDispose 等路由真正退出。
+  Future<void> _editText(String key, String title) async {
     final TextEditingController controller = TextEditingController(text: key == 'profile_name' ? _profileName : _profileSignature);
-    showDialog(
+    await showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
@@ -1900,6 +1992,7 @@ class ProfilePageState extends State<ProfilePage> {
         ],
       ),
     );
+    _scheduleControllerDispose([controller]);
   }
 
   Future<void> loadHeatmapData() async {
@@ -2053,17 +2146,20 @@ class ProfilePageState extends State<ProfilePage> {
           const SizedBox(height: 16),
           _isLoading ? const Center(child: CircularProgressIndicator()) : _buildHeatmap(),
           const SizedBox(height: 20),
-          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-            const Text('少', style: TextStyle(fontSize: 12, color: Colors.grey)),
-            const SizedBox(width: 4),
-            _buildLegendBox(Colors.grey[200]!),
-            _buildLegendBox(const Color.fromARGB(255, 150, 224, 229)),
-            _buildLegendBox(const Color.fromARGB(255, 111, 187, 201)),
-            _buildLegendBox(const Color.fromARGB(255, 35, 108, 154)),
-            _buildLegendBox(const Color.fromARGB(255, 12, 34, 74)),
-            const SizedBox(width: 4),
-            const Text('多', style: TextStyle(fontSize: 12, color: Colors.grey)),
-          ]),
+          Builder(builder: (context) {
+            final emptyCell = Theme.of(context).colorScheme.surfaceContainerHighest;
+            return Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              const Text('少', style: TextStyle(fontSize: 12, color: Colors.grey)),
+              const SizedBox(width: 4),
+              _buildLegendBox(emptyCell),
+              _buildLegendBox(const Color.fromARGB(255, 150, 224, 229)),
+              _buildLegendBox(const Color.fromARGB(255, 111, 187, 201)),
+              _buildLegendBox(const Color.fromARGB(255, 35, 108, 154)),
+              _buildLegendBox(const Color.fromARGB(255, 12, 34, 74)),
+              const SizedBox(width: 4),
+              const Text('多', style: TextStyle(fontSize: 12, color: Colors.grey)),
+            ]);
+          }),
         ]),
       ),
     );
@@ -2076,6 +2172,7 @@ class ProfilePageState extends State<ProfilePage> {
   Widget _buildHeatmap() {
     const double cellSize = 22.0;
     final now = DateTime.now();
+    final emptyCell = Theme.of(context).colorScheme.surfaceContainerHighest;
     DateTime earliest = now.subtract(const Duration(days: 364));
     if (_dailyMinutes.isNotEmpty) {
       final dates = _dailyMinutes.keys.map((e) => DateTime.tryParse(e)).whereType<DateTime>().toList();
@@ -2136,7 +2233,7 @@ class ProfilePageState extends State<ProfilePage> {
               }
               return GestureDetector(
                 onTap: () => _showDateDetails(dateStr),
-                child: Container(width: 20, height: 20, margin: const EdgeInsets.all(1), decoration: BoxDecoration(color: _getColorForMinutes(minutes), borderRadius: BorderRadius.circular(3))),
+                child: Container(width: 20, height: 20, margin: const EdgeInsets.all(1), decoration: BoxDecoration(color: _getColorForMinutes(minutes, emptyCell), borderRadius: BorderRadius.circular(3))),
               );
             }));
           })),
@@ -2145,8 +2242,8 @@ class ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Color _getColorForMinutes(int minutes) {
-    if (minutes == 0) return Colors.grey[200]!;
+  Color _getColorForMinutes(int minutes, Color emptyColor) {
+    if (minutes == 0) return emptyColor;
     if (minutes <= 30) return const Color(0xFF96E0E5);
     if (minutes <= 60) return const Color(0xFF6FBBC9);
     if (minutes <= 90) return const Color(0xFF236C9A);
@@ -2172,6 +2269,7 @@ class _HistoryPageState extends State<HistoryPage> {
   DateTime? _filterDate;
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _durationController = TextEditingController();
+  TextEditingController? _titleFieldController;
 
   @override
   void initState() {
@@ -2235,22 +2333,24 @@ class _HistoryPageState extends State<HistoryPage> {
   void _clearFilter() => setState(() => _filterDate = null);
 
   void _addLog() {
-    if (_titleController.text.isEmpty || _durationController.text.isEmpty) {
+    final String titleText = _titleController.text.trim();
+    if (titleText.isEmpty || _durationController.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请填写番剧名和时长')));
       return;
     }
     final duration = int.tryParse(_durationController.text);
-    if (duration == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('时长必须是数字')));
+    if (duration == null || duration <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('时长必须是正数')));
       return;
     }
     final dateStr = '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
     setState(() {
-      _dailyLogs.add({'date': dateStr, 'title': _titleController.text.trim(), 'duration': duration});
-      _dailyLogs.sort((a, b) => b['date'].compareTo(a['date']));
+      _dailyLogs.add({'date': dateStr, 'title': titleText, 'duration': duration});
+      _dailyLogs.sort((a, b) => (b['date'] ?? '').toString().compareTo((a['date'] ?? '').toString()));
     });
     _saveLogs();
     _titleController.clear();
+    _titleFieldController?.clear();
     _durationController.clear();
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('记录已添加')));
   }
@@ -2273,7 +2373,7 @@ class _HistoryPageState extends State<HistoryPage> {
             TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
             TextButton(onPressed: () {
               final newDuration = int.tryParse(durationCtrl.text);
-              if (titleCtrl.text.trim().isNotEmpty && newDuration != null) {
+              if (titleCtrl.text.trim().isNotEmpty && newDuration != null && newDuration > 0) {
                 setState(() {
                   _dailyLogs[index]['title'] = titleCtrl.text.trim();
                   _dailyLogs[index]['duration'] = newDuration;
@@ -2286,8 +2386,7 @@ class _HistoryPageState extends State<HistoryPage> {
         ),
       );
     } finally {
-      titleCtrl.dispose();
-      durationCtrl.dispose();
+      _scheduleControllerDispose([titleCtrl, durationCtrl]);
     }
   }
 
@@ -2350,7 +2449,7 @@ class _HistoryPageState extends State<HistoryPage> {
                   },
                   onSelected: (sel) => _titleController.text = sel,
                   fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
-                    controller.text = _titleController.text;
+                    _titleFieldController ??= controller;
                     return TextField(
                       controller: controller,
                       focusNode: focusNode,
@@ -2829,7 +2928,7 @@ class _VolumeEditPageState extends State<VolumeEditPage> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
-            value: _statuses.contains(_status) ? _status : '未开始',
+            initialValue: _statuses.contains(_status) ? _status : '未开始',
             decoration: const InputDecoration(
               labelText: '分册状态',
               border: OutlineInputBorder(),
