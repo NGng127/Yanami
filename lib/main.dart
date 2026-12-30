@@ -1928,11 +1928,83 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
 
 // ==================== 页面三：个人界面 ====================
 
-/// 时间轴上的一个作品：title + 落在当前筛选区间内的若干时间段（已裁剪、已合并）。
+/// 时间轴上的一个作品：title + 若干时间段（已合并）。
 class _TimelineWork {
   final String title;
   final List<DateTimeRange> spans;
   const _TimelineWork({required this.title, required this.spans});
+}
+
+/// 时间轴的几何信息：首月、月份数、每月像素宽度、左侧留位。
+/// 横条绘制和底部固定月份刻度共用同一份，保证对齐。
+class _TimelineAxis {
+  final DateTime firstMonth;
+  final int monthCount;
+  final double pxPerMonth;
+  final double gutter;
+  final double contentWidth;
+  const _TimelineAxis({
+    required this.firstMonth,
+    required this.monthCount,
+    required this.pxPerMonth,
+    required this.gutter,
+    required this.contentWidth,
+  });
+  DateTime monthAt(int index) => DateTime(firstMonth.year, firstMonth.month + index, 1);
+}
+
+/// 下滑时置顶的「观看作品时间轴」标题 + 描述文字（文字内容由外部传入）。
+class _TimelineHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final String title;
+  final String subtitle;
+  final TextStyle titleStyle;
+  final TextStyle subtitleStyle;
+  final Color background;
+  final Key? headerKey;
+
+  const _TimelineHeaderDelegate({
+    required this.title,
+    required this.subtitle,
+    required this.titleStyle,
+    required this.subtitleStyle,
+    required this.background,
+    this.headerKey,
+  });
+
+  @override
+  double get minExtent => 62.0;
+
+  @override
+  double get maxExtent => 62.0;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    return Container(
+      key: headerKey,
+      color: background,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      alignment: Alignment.centerLeft,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: titleStyle),
+          const SizedBox(height: 4),
+          Text(subtitle, style: subtitleStyle, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ],
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _TimelineHeaderDelegate oldDelegate) {
+    return oldDelegate.title != title ||
+        oldDelegate.subtitle != subtitle ||
+        oldDelegate.titleStyle != titleStyle ||
+        oldDelegate.subtitleStyle != subtitleStyle ||
+        oldDelegate.background != background ||
+        oldDelegate.headerKey != headerKey;
+  }
 }
 
 class ProfilePage extends StatefulWidget {
@@ -1943,6 +2015,11 @@ class ProfilePage extends StatefulWidget {
 
 class ProfilePageState extends State<ProfilePage> {
   final ScrollController _heatmapScrollController = ScrollController();
+  final ScrollController _timelineScrollController = ScrollController();
+  final ScrollController _monthAxisScrollController = ScrollController();
+  final ScrollController _profileScrollController = ScrollController();
+  final GlobalKey _timelineHeaderKey = GlobalKey();
+  bool _showTimelineAxis = false;
   Map<String, int> _dailyMinutes = {};
   List<Map<String, dynamic>> _dailyLogs = [];
   bool _isLoading = true;
@@ -1967,8 +2044,46 @@ class ProfilePageState extends State<ProfilePage> {
   void initState() {
     super.initState();
     themeController.addListener(_onThemeChanged);
+    _timelineScrollController.addListener(_syncMonthAxisScroll);
+    _profileScrollController.addListener(_updateTimelineAxisVisibility);
     loadHeatmapData();
     loadProfileData();
+  }
+
+  /// 只有向下滑到时间轴区域（置顶 header 进入视口）时才在底部显示月份刻度；
+  /// 滚回上方时隐藏。
+  void _updateTimelineAxisVisibility() {
+    final headerContext = _timelineHeaderKey.currentContext;
+    final rootBox = context.findRenderObject();
+    var visible = false;
+    if (headerContext != null && rootBox is RenderBox && rootBox.hasSize) {
+      final headerBox = headerContext.findRenderObject();
+      if (headerBox is RenderBox && headerBox.hasSize) {
+        final headerTop = headerBox.localToGlobal(Offset.zero).dy;
+        final rootTop = rootBox.localToGlobal(Offset.zero).dy;
+        visible = headerTop < rootTop + rootBox.size.height &&
+            headerTop + headerBox.size.height > rootTop;
+      }
+    }
+    if (visible != _showTimelineAxis) {
+      setState(() => _showTimelineAxis = visible);
+      if (visible) {
+        // 刻度条刚挂载时 controller 还没有 client；下一帧立即对齐时间轴当前偏移。
+        WidgetsBinding.instance.addPostFrameCallback((_) => _syncMonthAxisScroll());
+      }
+    }
+  }
+
+  /// 底部固定的月份刻度跟着时间轴的横向滚动走。
+  void _syncMonthAxisScroll() {
+    if (!_timelineScrollController.hasClients || !_monthAxisScrollController.hasClients) return;
+    final position = _monthAxisScrollController.position;
+    var target = _timelineScrollController.offset;
+    if (target > position.maxScrollExtent) target = position.maxScrollExtent;
+    if (target < position.minScrollExtent) target = position.minScrollExtent;
+    if ((position.pixels - target).abs() > 0.5) {
+      _monthAxisScrollController.jumpTo(target);
+    }
   }
 
   void _onThemeChanged() {
@@ -1978,6 +2093,9 @@ class ProfilePageState extends State<ProfilePage> {
   @override
   void dispose() {
     themeController.removeListener(_onThemeChanged);
+    _timelineScrollController.dispose();
+    _monthAxisScrollController.dispose();
+    _profileScrollController.dispose();
     _heatmapScrollController.dispose();
     super.dispose();
   }
@@ -2459,19 +2577,9 @@ class ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Widget _buildTimeline(String category) {
-    final cs = Theme.of(context).colorScheme;
-    final works = _timelineWorks(category);
-    if (works.isEmpty) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: 24),
-        alignment: Alignment.center,
-        child: Text('还没有记录下观看的$category作品', style: TextStyle(color: cs.onSurfaceVariant)),
-      );
-    }
-
-    // 全部时间：所有作品里最早的一段开始 ~ 最晚的一段结束（不受上方筛选影响）。
+  /// 由作品时间段算出时间轴几何（全量时间，不受上方筛选影响）。
+  _TimelineAxis? _timelineAxisFor(List<_TimelineWork> works) {
+    if (works.isEmpty) return null;
     var firstDay = works.first.spans.first.start;
     var lastDay = works.first.spans.first.end;
     for (final work in works) {
@@ -2488,13 +2596,39 @@ class ProfilePageState extends State<ProfilePage> {
         : monthCount <= 12
             ? 104.0
             : 72.0;
-    const double rowHeight = 30.0;
-    const double barHeight = 12.0;
     const double labelWidth = 96.0;
     const double gutter = labelWidth + 10.0;
     final double rawWidth = monthCount * pxPerMonth;
     final double chartWidth = rawWidth < 120.0 ? 120.0 : rawWidth;
-    final double contentWidth = gutter + chartWidth;
+    return _TimelineAxis(
+      firstMonth: firstMonth,
+      monthCount: monthCount,
+      pxPerMonth: pxPerMonth,
+      gutter: gutter,
+      contentWidth: gutter + chartWidth,
+    );
+  }
+
+  Widget _buildTimeline(String category) {
+    final cs = Theme.of(context).colorScheme;
+    final works = _timelineWorks(category);
+    if (works.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        alignment: Alignment.center,
+        child: Text('还没有记录下观看的$category作品', style: TextStyle(color: cs.onSurfaceVariant)),
+      );
+    }
+    final axis = _timelineAxisFor(works)!;
+    final firstMonth = axis.firstMonth;
+    final monthCount = axis.monthCount;
+    final pxPerMonth = axis.pxPerMonth;
+    const double rowHeight = 30.0;
+    const double barHeight = 12.0;
+    const double labelWidth = 96.0;
+    final gutter = axis.gutter;
+    final contentWidth = axis.contentWidth;
     final double rowsHeight = works.length * rowHeight;
 
     // 以「月」为刻度：横坐标 = 月序号 + 当月内的比例位置。
@@ -2515,9 +2649,8 @@ class ProfilePageState extends State<ProfilePage> {
       return w < 3.0 ? 3.0 : w;
     }
 
-    DateTime monthAt(int index) => DateTime(firstMonth.year, firstMonth.month + index, 1);
-
     return SingleChildScrollView(
+      controller: _timelineScrollController,
       scrollDirection: Axis.horizontal,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SizedBox(
@@ -2582,134 +2715,208 @@ class ProfilePageState extends State<ProfilePage> {
             ],
           ),
         ),
-        // 下方是时间轴：月份刻度（每年 1 月下方再标年份），与上方横条对齐。
-        SizedBox(
-          width: contentWidth,
+      ]),
+    );
+  }
+
+  /// 屏幕底部固定的年份/月份刻度（位于底部导航栏上方），横向位置与时间轴同步。
+  Widget _buildMonthAxisBar(_TimelineAxis axis) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      height: 34,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: cs.surface,
+        border: Border(top: BorderSide(color: cs.outlineVariant.withAlpha(120))),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: SingleChildScrollView(
+        controller: _monthAxisScrollController,
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        child: SizedBox(
+          width: axis.contentWidth,
           height: 30,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
-              for (var i = 0; i < monthCount; i++)
+              for (var i = 0; i < axis.monthCount; i++)
                 Positioned(
-                  left: gutter + i * pxPerMonth + 2,
-                  top: 0,
-                  child: Text('${monthAt(i).month}月', style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
+                  left: axis.gutter + i * axis.pxPerMonth + 2,
+                  top: 2,
+                  child: Text('${axis.monthAt(i).month}月', style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
                 ),
-              for (var i = 0; i < monthCount; i++)
-                if (i == 0 || monthAt(i).month == 1)
+              for (var i = 0; i < axis.monthCount; i++)
+                if (i == 0 || axis.monthAt(i).month == 1)
                   Positioned(
-                    left: gutter + i * pxPerMonth + 2,
-                    top: 15,
+                    left: axis.gutter + i * axis.pxPerMonth + 2,
+                    top: 17,
                     child: Text(
-                      '${monthAt(i).year}年',
+                      '${axis.monthAt(i).year}年',
                       style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant, fontWeight: FontWeight.w600),
                     ),
                   ),
             ],
           ),
         ),
-      ]),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Center(child: Column(children: [
-            GestureDetector(
-              onTap: _pickAvatar,
-              child: CircleAvatar(
-                radius: 40, backgroundColor: const Color(0xFFD0E2F5),
-                backgroundImage: _avatarPath.isNotEmpty ? FileImage(File(_avatarPath)) : null,
-                child: _avatarPath.isEmpty ? const Icon(Icons.person, size: 50, color: Color(0xFF366CB6)) : null,
-              ),
-            ),
-            const SizedBox(height: 16),
-            GestureDetector(
-              onTap: () => _editText('profile_name', '修改名字'),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(_profileName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                const SizedBox(width: 6),
-                const Icon(Icons.edit, size: 16, color: Colors.grey),
-              ]),
-            ),
-            const SizedBox(height: 8),
-            GestureDetector(
-              onTap: () => _editText('profile_signature', '修改签名'),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(_profileSignature, style: const TextStyle(color: Colors.grey)),
-                const SizedBox(width: 6),
-                const Icon(Icons.edit, size: 14, color: Colors.grey),
-              ]),
-            ),
-            const SizedBox(height: 12),
-            const Text('github.com/NGng127\n新番列表:https://acgntaiwan.github.io/Anime-List', style: TextStyle(color: Colors.grey, fontSize: 13), textAlign: TextAlign.center),
-          ])),
-          const SizedBox(height: 24),
-          Card(
-            child: SwitchListTile(
-              secondary: Icon(
-                themeController.isDarkMode ? Icons.dark_mode : Icons.light_mode,
-              ),
-              title: const Text('深色模式'),
-              subtitle: Text(themeController.isDarkMode ? '已开启' : '跟随浅色主题'),
-              value: themeController.isDarkMode,
-              onChanged: _toggleDarkMode,
-            ),
-          ),
-          const SizedBox(height: 30),
-          const Text('观看记录', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-          _isLoading ? const Center(child: CircularProgressIndicator()) : _buildHeatmap(),
-          const SizedBox(height: 20),
-          Builder(builder: (context) {
-            final emptyCell = Theme.of(context).colorScheme.surfaceContainerHighest;
-            return Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              const Text('少', style: TextStyle(fontSize: 12, color: Colors.grey)),
-              const SizedBox(width: 4),
-              _buildLegendBox(emptyCell),
-              _buildLegendBox(const Color.fromARGB(255, 150, 224, 229)),
-              _buildLegendBox(const Color.fromARGB(255, 111, 187, 201)),
-              _buildLegendBox(const Color.fromARGB(255, 35, 108, 154)),
-              _buildLegendBox(const Color.fromARGB(255, 12, 34, 74)),
-              const SizedBox(width: 4),
-              const Text('多', style: TextStyle(fontSize: 12, color: Colors.grey)),
-            ]);
-          }),
-          const SizedBox(height: 24),
-          Builder(builder: (context) {
-            final start = _rangeStart;
-            final end = _rangeEnd;
-            final logs = _logsBetween(start, end);
-            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('按时间段筛选', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              _buildRangeFilter(start, end),
-              const SizedBox(height: 8),
-              _buildRangeLogs(logs),
-              const SizedBox(height: 24),
-              const Text('观看作品时间轴', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 4),
-              Text('按分类分开显示观看时间', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-              const SizedBox(height: 8),
-              Wrap(spacing: 8, children: [
-                for (final cat in const ['番剧', '漫画', '小说'])
-                  ChoiceChip(
-                    label: Text(cat),
-                    selected: _timelineCategory == cat,
-                    onSelected: (_) => setState(() => _timelineCategory = cat),
+    final cs = Theme.of(context).colorScheme;
+    final start = _rangeStart;
+    final end = _rangeEnd;
+    final logs = _logsBetween(start, end);
+    final axis = _timelineAxisFor(_timelineWorks(_timelineCategory));
+
+    return LayoutBuilder(builder: (context, constraints) {
+      // 时间轴分段至少占满「视口高度 - 置顶 header 高度」，
+      // 这样即使作品很少，下滑也能把 header 推到顶部并钉住。
+      final double minTimelineSectionHeight = constraints.maxHeight - 70;
+      return Stack(
+      children: [
+        NotificationListener<ScrollNotification>(
+          onNotification: (notification) {
+            _updateTimelineAxisVisibility();
+            if (notification is ScrollEndNotification) {
+              // 边界回弹 / 物理校正可能不触发 ScrollController 的 listener，帧后再校正一次。
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _updateTimelineAxisVisibility();
+              });
+            }
+            return false;
+          },
+          child: CustomScrollView(
+          controller: _profileScrollController,
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(child: Column(children: [
+                    GestureDetector(
+                      onTap: _pickAvatar,
+                      child: CircleAvatar(
+                        radius: 40, backgroundColor: const Color(0xFFD0E2F5),
+                        backgroundImage: _avatarPath.isNotEmpty ? FileImage(File(_avatarPath)) : null,
+                        child: _avatarPath.isEmpty ? const Icon(Icons.person, size: 50, color: Color(0xFF366CB6)) : null,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    GestureDetector(
+                      onTap: () => _editText('profile_name', '修改名字'),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text(_profileName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                        const SizedBox(width: 6),
+                        const Icon(Icons.edit, size: 16, color: Colors.grey),
+                      ]),
+                    ),
+                    const SizedBox(height: 8),
+                    GestureDetector(
+                      onTap: () => _editText('profile_signature', '修改签名'),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text(_profileSignature, style: const TextStyle(color: Colors.grey)),
+                        const SizedBox(width: 6),
+                        const Icon(Icons.edit, size: 14, color: Colors.grey),
+                      ]),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text('github.com/NGng127\n新番列表:https://acgntaiwan.github.io/Anime-List', style: TextStyle(color: Colors.grey, fontSize: 13), textAlign: TextAlign.center),
+                  ])),
+                  const SizedBox(height: 24),
+                  Card(
+                    child: SwitchListTile(
+                      secondary: Icon(
+                        themeController.isDarkMode ? Icons.dark_mode : Icons.light_mode,
+                      ),
+                      title: const Text('深色模式'),
+                      subtitle: Text(themeController.isDarkMode ? '已开启' : '跟随浅色主题'),
+                      value: themeController.isDarkMode,
+                      onChanged: _toggleDarkMode,
+                    ),
                   ),
-              ]),
-              const SizedBox(height: 8),
-              _buildTimeline(_timelineCategory),
-            ]);
-          }),
-        ]),
-      ),
-    );
+                  const SizedBox(height: 30),
+                  const Text('观看记录', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 16),
+                  _isLoading ? const Center(child: CircularProgressIndicator()) : _buildHeatmap(),
+                  const SizedBox(height: 20),
+                  Builder(builder: (context) {
+                    final emptyCell = Theme.of(context).colorScheme.surfaceContainerHighest;
+                    return Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                      const Text('少', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                      const SizedBox(width: 4),
+                      _buildLegendBox(emptyCell),
+                      _buildLegendBox(const Color.fromARGB(255, 150, 224, 229)),
+                      _buildLegendBox(const Color.fromARGB(255, 111, 187, 201)),
+                      _buildLegendBox(const Color.fromARGB(255, 35, 108, 154)),
+                      _buildLegendBox(const Color.fromARGB(255, 12, 34, 74)),
+                      const SizedBox(width: 4),
+                      const Text('多', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                    ]);
+                  }),
+                  const SizedBox(height: 24),
+                  const Text('按时间段筛选', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  _buildRangeFilter(start, end),
+                  const SizedBox(height: 8),
+                  _buildRangeLogs(logs),
+                  const SizedBox(height: 12),
+                  ],
+                ),
+              ),
+            ),
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _TimelineHeaderDelegate(
+                title: '观看作品时间轴',
+                subtitle: '按分类分开显示观看时间',
+                titleStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                subtitleStyle: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                background: cs.surface,
+                headerKey: _timelineHeaderKey,
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: minTimelineSectionHeight),
+                  child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                  Wrap(spacing: 8, children: [
+                    for (final cat in const ['番剧', '漫画', '小说'])
+                      ChoiceChip(
+                        label: Text(cat),
+                        selected: _timelineCategory == cat,
+                        onSelected: (_) => setState(() => _timelineCategory = cat),
+                      ),
+                  ]),
+                  const SizedBox(height: 8),
+                  _buildTimeline(_timelineCategory),
+                  SizedBox(height: axis == null ? 16 : 52),
+                  ],
+                ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        ),
+        if (axis != null && _showTimelineAxis)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: _buildMonthAxisBar(axis),
+          ),
+      ],
+      );
+    });
   }
 
   Widget _buildLegendBox(Color color) {
