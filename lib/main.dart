@@ -15,6 +15,30 @@ void _scheduleControllerDispose(Iterable<ChangeNotifier?> controllers) {
   });
 }
 
+/// 把「观看时间记录」统一成 [{'start': 'yyyy-MM-dd', 'end': 'yyyy-MM-dd'}]。
+/// 记录级和分卷级共用同一结构；空段直接丢弃。
+List<Map<String, String>> _normalizeSessions(dynamic raw) {
+  final result = <Map<String, String>>[];
+  if (raw is! List) return result;
+  for (final session in raw) {
+    if (session is! Map) continue;
+    final start = session['start']?.toString().trim() ?? '';
+    final end = session['end']?.toString().trim() ?? '';
+    if (start.isEmpty && end.isEmpty) continue;
+    result.add({'start': start, 'end': end});
+  }
+  return result;
+}
+
+String _formatYmd(DateTime date) =>
+    '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+DateTime? _parseYmd(String raw) {
+  final parsed = DateTime.tryParse(raw.trim());
+  if (parsed == null) return null;
+  return DateTime(parsed.year, parsed.month, parsed.day);
+}
+
 void main() => runApp(const MyApp());
 
 class ThemeController extends ChangeNotifier {
@@ -1233,6 +1257,7 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
       'status': status,
       'cover': v['cover']?.toString() ?? '',
       'note': v['note']?.toString() ?? '',
+      'sessions': _normalizeSessions(v['sessions']),
     };
   }
 
@@ -1902,6 +1927,14 @@ class AnimeRecordPageState extends State<AnimeRecordPage> {
 }
 
 // ==================== 页面三：个人界面 ====================
+
+/// 时间轴上的一个作品：title + 落在当前筛选区间内的若干时间段（已裁剪、已合并）。
+class _TimelineWork {
+  final String title;
+  final List<DateTimeRange> spans;
+  const _TimelineWork({required this.title, required this.spans});
+}
+
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
   @override
@@ -1917,6 +1950,18 @@ class ProfilePageState extends State<ProfilePage> {
   String _profileName = '昵称';
   String _profileSignature = '签名';
   String _avatarPath = '';
+
+  /// 时间轴用：从 animeList 读出来的作品记录（含记录级 / 分卷级 sessions）。
+  List<Map<String, dynamic>> _animeList = [];
+
+  /// 时间段筛选：week / month / year / custom。
+  String _rangePreset = 'month';
+  DateTime _rangeAnchor = DateTime.now();
+  DateTime? _customStart;
+  DateTime? _customEnd;
+
+  /// 时间轴当前显示的分类：番剧 / 漫画 / 小说，互不混排。
+  String _timelineCategory = '番剧';
 
   @override
   void initState() {
@@ -2022,8 +2067,22 @@ class ProfilePageState extends State<ProfilePage> {
         debugPrint('读取 dailyLogs 失败: $e');
       }
     }
+    final List<Map<String, dynamic>> records = [];
+    final animeString = prefs.getString('animeList');
+    if (animeString != null && animeString.trim().isNotEmpty) {
+      try {
+        final decodedAnime = jsonDecode(animeString);
+        if (decodedAnime is List) {
+          for (final e in decodedAnime) {
+            if (e is Map) records.add(Map<String, dynamic>.from(e));
+          }
+        }
+      } catch (e) {
+        debugPrint('读取 animeList 失败: $e');
+      }
+    }
     if (!mounted) return;
-    setState(() { _dailyLogs = rawLogs; _dailyMinutes = minutesMap; _isLoading = false; });
+    setState(() { _dailyLogs = rawLogs; _dailyMinutes = minutesMap; _animeList = records; _isLoading = false; });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_heatmapScrollController.hasClients) _heatmapScrollController.jumpTo(_heatmapScrollController.position.maxScrollExtent);
@@ -2093,6 +2152,466 @@ class ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  // ==================== 时间段筛选 ====================
+
+  DateTime _dateOnly(DateTime date) => DateTime(date.year, date.month, date.day);
+
+  DateTime get _rangeStart {
+    final anchor = _dateOnly(_rangeAnchor);
+    switch (_rangePreset) {
+      case 'week':
+        return anchor.subtract(Duration(days: anchor.weekday - 1));
+      case 'year':
+        return DateTime(anchor.year, 1, 1);
+      case 'custom':
+        return _dateOnly(_customStart ?? _dateOnly(DateTime.now()).subtract(const Duration(days: 29)));
+      case 'month':
+      default:
+        return DateTime(anchor.year, anchor.month, 1);
+    }
+  }
+
+  DateTime get _rangeEnd {
+    final anchor = _dateOnly(_rangeAnchor);
+    switch (_rangePreset) {
+      case 'week':
+        return _rangeStart.add(const Duration(days: 6));
+      case 'year':
+        return DateTime(anchor.year, 12, 31);
+      case 'custom':
+        var end = _dateOnly(_customEnd ?? _dateOnly(DateTime.now()));
+        if (end.isBefore(_rangeStart)) end = _rangeStart;
+        return end;
+      case 'month':
+      default:
+        return DateTime(anchor.year, anchor.month + 1, 0);
+    }
+  }
+
+  Future<void> _pickCustomRange() async {
+    final now = _dateOnly(DateTime.now());
+    var start = _dateOnly(_customStart ?? now.subtract(const Duration(days: 29)));
+    var end = _dateOnly(_customEnd ?? now);
+    if (end.isBefore(start)) end = start;
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2000),
+      lastDate: now.add(const Duration(days: 365)),
+      initialDateRange: DateTimeRange(start: start, end: end),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _customStart = _dateOnly(picked.start);
+      _customEnd = _dateOnly(picked.end);
+      _rangePreset = 'custom';
+    });
+  }
+
+  void _selectRangePreset(String preset) {
+    if (preset == 'custom') {
+      _pickCustomRange();
+      return;
+    }
+    setState(() {
+      _rangePreset = preset;
+      _rangeAnchor = DateTime.now();
+    });
+  }
+
+  void _shiftRange(int step) {
+    if (_rangePreset == 'custom') return;
+    setState(() {
+      final anchor = _rangeAnchor;
+      switch (_rangePreset) {
+        case 'week':
+          _rangeAnchor = anchor.add(Duration(days: 7 * step));
+          break;
+        case 'year':
+          _rangeAnchor = DateTime(anchor.year + step, anchor.month, 1);
+          break;
+        default:
+          _rangeAnchor = DateTime(anchor.year, anchor.month + step, 1);
+      }
+    });
+  }
+
+  String _rangeTitle(DateTime start, DateTime end) {
+    if (_rangePreset == 'month') return '${start.year}年${start.month}月';
+    if (_rangePreset == 'year') return '${start.year}年';
+    return '${_formatDate(start)} ~ ${_formatDate(end)}';
+  }
+
+  /// 按时间段筛选的列表只显示番剧：标题对应到小说 / 漫画记录（且没有同名番剧记录）的
+  /// 手动观看记录会被过滤掉；对不上任何记录的标题照常显示。
+  bool _isAnimeLog(Map<String, dynamic> log) {
+    final title = log['title']?.toString().trim() ?? '';
+    if (title.isEmpty) return true;
+    var isAnime = false;
+    var isOther = false;
+    for (final record in _animeList) {
+      if ((record['title']?.toString().trim() ?? '') != title) continue;
+      if ((record['category']?.toString() ?? '番剧') == '番剧') {
+        isAnime = true;
+      } else {
+        isOther = true;
+      }
+    }
+    if (isAnime) return true;
+    return !isOther;
+  }
+
+  /// 手动输入的观看记录（dailyLogs）里落在区间内、且属于番剧的条目。
+  List<Map<String, dynamic>> _logsBetween(DateTime start, DateTime end) {
+    final result = <Map<String, dynamic>>[];
+    for (final log in _dailyLogs) {
+      final date = _parseYmd(log['date']?.toString() ?? '');
+      if (date == null) continue;
+      if (date.isBefore(start) || date.isAfter(end)) continue;
+      if (!_isAnimeLog(log)) continue;
+      result.add(log);
+    }
+    result.sort((a, b) => (b['date'] ?? '').toString().compareTo((a['date'] ?? '').toString()));
+    return result;
+  }
+
+  // ==================== 观看作品时间轴 ====================
+
+  /// 收集指定分类（番剧 / 漫画 / 小说）全部作品的时间段（不受时间段筛选影响）：
+  /// 记录级 sessions + 各分卷 sessions。同名作品合并到同一行，重叠/相邻的段合并成一段。
+  List<_TimelineWork> _timelineWorks(String category) {
+    final grouped = <String, List<DateTimeRange>>{};
+    for (final record in _animeList) {
+      if ((record['category']?.toString() ?? '番剧') != category) continue;
+      final rawTitle = record['title']?.toString().trim() ?? '';
+      final title = rawTitle.isEmpty ? '未命名' : rawTitle;
+      final spans = grouped.putIfAbsent(title, () => <DateTimeRange>[]);
+
+      void addSessions(dynamic raw) {
+        if (raw is! List) return;
+        for (final session in raw) {
+          if (session is! Map) continue;
+          final parsedStart = _parseYmd(session['start']?.toString() ?? '');
+          final parsedEnd = _parseYmd(session['end']?.toString() ?? '');
+          if (parsedStart == null && parsedEnd == null) continue;
+          var start = parsedStart ?? parsedEnd!;
+          var end = parsedEnd ?? parsedStart!;
+          if (end.isBefore(start)) {
+            final tmp = start;
+            start = end;
+            end = tmp;
+          }
+          spans.add(DateTimeRange(start: start, end: end));
+        }
+      }
+
+      addSessions(record['sessions']);
+      final volumes = record['volumes'];
+      if (volumes is List) {
+        for (final volume in volumes) {
+          if (volume is Map) addSessions(volume['sessions']);
+        }
+      }
+    }
+
+    final works = <_TimelineWork>[];
+    grouped.forEach((title, spans) {
+      if (spans.isEmpty) return;
+      spans.sort((a, b) => a.start.compareTo(b.start));
+      final merged = <DateTimeRange>[];
+      for (final span in spans) {
+        if (merged.isEmpty) {
+          merged.add(span);
+          continue;
+        }
+        final last = merged.last;
+        if (!span.start.isAfter(last.end.add(const Duration(days: 1)))) {
+          final newEnd = span.end.isAfter(last.end) ? span.end : last.end;
+          merged[merged.length - 1] = DateTimeRange(start: last.start, end: newEnd);
+        } else {
+          merged.add(span);
+        }
+      }
+      works.add(_TimelineWork(title: title, spans: merged));
+    });
+    works.sort((a, b) => a.spans.first.start.compareTo(b.spans.first.start));
+    return works;
+  }
+
+  Widget _buildRangeFilter(DateTime start, DateTime end) {
+    const presets = <String, String>{'week': '周', 'month': '月', 'year': '年', 'custom': '自由'};
+    final canShift = _rangePreset != 'custom';
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Wrap(spacing: 8, runSpacing: 4, children: [
+        for (final entry in presets.entries)
+          ChoiceChip(
+            label: Text(entry.value),
+            selected: _rangePreset == entry.key,
+            onSelected: (_) => _selectRangePreset(entry.key),
+          ),
+      ]),
+      Row(children: [
+        IconButton(
+          tooltip: '上一段',
+          icon: const Icon(Icons.chevron_left),
+          onPressed: canShift ? () => _shiftRange(-1) : null,
+        ),
+        Expanded(
+          child: Text(
+            _rangeTitle(start, end),
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
+        IconButton(
+          tooltip: '下一段',
+          icon: const Icon(Icons.chevron_right),
+          onPressed: canShift ? () => _shiftRange(1) : null,
+        ),
+      ]),
+    ]);
+  }
+
+  /// 把筛选出来的手动记录按标题合并：同名条目的时长相加、日期去重。
+  List<({String title, int duration, List<String> dates})> _mergeLogsByTitle(List<Map<String, dynamic>> logs) {
+    final grouped = <String, ({String title, int duration, List<String> dates})>{};
+    for (final log in logs) {
+      final rawTitle = log['title']?.toString().trim() ?? '';
+      final title = rawTitle.isEmpty ? '未命名记录' : rawTitle;
+      final duration = int.tryParse((log['duration'] ?? 0).toString()) ?? 0;
+      final date = log['date']?.toString() ?? '';
+      final current = grouped[title];
+      if (current == null) {
+        grouped[title] = (title: title, duration: duration, dates: [if (date.isNotEmpty) date]);
+      } else {
+        final dates = [...current.dates];
+        if (date.isNotEmpty && !dates.contains(date)) dates.add(date);
+        grouped[title] = (title: title, duration: current.duration + duration, dates: dates);
+      }
+    }
+    // logs 已按日期倒序，Map 保留插入顺序 → 最近出现的同名项排在前面。
+    return grouped.values.toList();
+  }
+
+  String _durationText(int minutes) {
+    final hours = minutes ~/ 60;
+    final rest = minutes % 60;
+    if (hours == 0) return '$rest 分钟';
+    return rest == 0 ? '$hours 小时' : '$hours 小时 $rest 分钟';
+  }
+
+  Widget _buildRangeLogs(List<Map<String, dynamic>> logs) {
+    final cs = Theme.of(context).colorScheme;
+    final merged = _mergeLogsByTitle(logs);
+    final total = merged.fold<int>(0, (sum, item) => sum + item.duration);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('共 ${merged.length} 项 · 合计 ${_durationText(total)}', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+      if (merged.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Center(child: Text('这个时间段没有观看记录', style: TextStyle(color: cs.onSurfaceVariant))),
+        )
+      else
+        ...merged.take(100).map((item) {
+          final dates = [...item.dates]..sort();
+          final datesText = dates.isEmpty
+              ? ''
+              : (dates.length == 1 ? dates.first : '${dates.first} ~ ${dates.last}（${dates.length} 天）');
+          return ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.history, size: 20, color: Color(0xFF366CB6)),
+            title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(datesText),
+            trailing: Text(_durationText(item.duration), style: const TextStyle(fontWeight: FontWeight.bold)),
+          );
+        }),
+      if (merged.length > 100)
+        Text('仅显示前 100 项', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+    ]);
+  }
+
+  int _timelineSpanDays(DateTimeRange span) => span.end.difference(span.start).inDays + 1;
+
+  /// 点名字：全称 + 最早~最晚 + 累计持续时间；点横条：全称 + 这段起止 + 这段时间。
+  void _showTimelineDetail(String title, List<DateTimeRange> spans, {DateTimeRange? span}) {
+    final totalDays = spans.fold<int>(0, (sum, item) => sum + _timelineSpanDays(item));
+    final shown = span ?? DateTimeRange(start: spans.first.start, end: spans.last.end);
+    final detail = span == null
+        ? '累计持续时间：$totalDays 天${spans.length > 1 ? '（${spans.length} 段）' : ''}'
+        : '持续时间：${_timelineSpanDays(span)} 天';
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${_formatDate(shown.start)} ~ ${_formatDate(shown.end)}'),
+            const SizedBox(height: 8),
+            Text(detail, style: const TextStyle(fontWeight: FontWeight.bold)),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('关闭')),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTimeline(String category) {
+    final cs = Theme.of(context).colorScheme;
+    final works = _timelineWorks(category);
+    if (works.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        alignment: Alignment.center,
+        child: Text('还没有记录下观看的$category作品', style: TextStyle(color: cs.onSurfaceVariant)),
+      );
+    }
+
+    // 全部时间：所有作品里最早的一段开始 ~ 最晚的一段结束（不受上方筛选影响）。
+    var firstDay = works.first.spans.first.start;
+    var lastDay = works.first.spans.first.end;
+    for (final work in works) {
+      for (final span in work.spans) {
+        if (span.start.isBefore(firstDay)) firstDay = span.start;
+        if (span.end.isAfter(lastDay)) lastDay = span.end;
+      }
+    }
+    final firstMonth = DateTime(firstDay.year, firstDay.month, 1);
+    final lastMonth = DateTime(lastDay.year, lastDay.month, 1);
+    final monthCount = (lastMonth.year - firstMonth.year) * 12 + lastMonth.month - firstMonth.month + 1;
+    final double pxPerMonth = monthCount <= 3
+        ? 192.0
+        : monthCount <= 12
+            ? 104.0
+            : 72.0;
+    const double rowHeight = 30.0;
+    const double barHeight = 12.0;
+    const double labelWidth = 96.0;
+    const double gutter = labelWidth + 10.0;
+    final double rawWidth = monthCount * pxPerMonth;
+    final double chartWidth = rawWidth < 120.0 ? 120.0 : rawWidth;
+    final double contentWidth = gutter + chartWidth;
+    final double rowsHeight = works.length * rowHeight;
+
+    // 以「月」为刻度：横坐标 = 月序号 + 当月内的比例位置。
+    double monthIndex(DateTime date) =>
+        ((date.year - firstMonth.year) * 12 + (date.month - firstMonth.month)).toDouble();
+    double xOf(DateTime date) {
+      final daysInMonth = DateTime(date.year, date.month + 1, 0).day;
+      return gutter + (monthIndex(date) + (date.day - 1) / daysInMonth) * pxPerMonth;
+    }
+
+    double xEndOf(DateTime date) {
+      final daysInMonth = DateTime(date.year, date.month + 1, 0).day;
+      return gutter + (monthIndex(date) + date.day / daysInMonth) * pxPerMonth;
+    }
+
+    double barWidth(DateTimeRange span) {
+      final w = xEndOf(span.end) - xOf(span.start);
+      return w < 3.0 ? 3.0 : w;
+    }
+
+    DateTime monthAt(int index) => DateTime(firstMonth.year, firstMonth.month + index, 1);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(
+          width: contentWidth,
+          height: rowsHeight,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (var i = 0; i <= monthCount; i++)
+                Positioned(
+                  left: gutter + i * pxPerMonth >= contentWidth ? contentWidth - 1 : gutter + i * pxPerMonth,
+                  top: 0,
+                  bottom: 0,
+                  child: Container(width: 1, color: cs.outlineVariant.withAlpha(120)),
+                ),
+              for (var i = 0; i < works.length; i++)
+                Positioned(
+                  left: xOf(works[i].spans.first.start) - labelWidth - 6,
+                  top: i * rowHeight,
+                  width: labelWidth,
+                  height: rowHeight,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _showTimelineDetail(works[i].title, works[i].spans),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        works[i].title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
+                ),
+              for (var i = 0; i < works.length; i++)
+                for (final span in works[i].spans)
+                  Positioned(
+                    left: xOf(span.start),
+                    top: i * rowHeight,
+                    width: barWidth(span) < 24.0 ? 24.0 : barWidth(span),
+                    height: rowHeight,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _showTimelineDetail(works[i].title, works[i].spans, span: span),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: SizedBox(
+                          width: barWidth(span),
+                          height: barHeight,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF4DD0E1),
+                              borderRadius: BorderRadius.circular(barHeight / 2),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        ),
+        // 下方是时间轴：月份刻度（每年 1 月下方再标年份），与上方横条对齐。
+        SizedBox(
+          width: contentWidth,
+          height: 30,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (var i = 0; i < monthCount; i++)
+                Positioned(
+                  left: gutter + i * pxPerMonth + 2,
+                  top: 0,
+                  child: Text('${monthAt(i).month}月', style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
+                ),
+              for (var i = 0; i < monthCount; i++)
+                if (i == 0 || monthAt(i).month == 1)
+                  Positioned(
+                    left: gutter + i * pxPerMonth + 2,
+                    top: 15,
+                    child: Text(
+                      '${monthAt(i).year}年',
+                      style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+            ],
+          ),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
@@ -2158,6 +2677,34 @@ class ProfilePageState extends State<ProfilePage> {
               _buildLegendBox(const Color.fromARGB(255, 12, 34, 74)),
               const SizedBox(width: 4),
               const Text('多', style: TextStyle(fontSize: 12, color: Colors.grey)),
+            ]);
+          }),
+          const SizedBox(height: 24),
+          Builder(builder: (context) {
+            final start = _rangeStart;
+            final end = _rangeEnd;
+            final logs = _logsBetween(start, end);
+            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('按时间段筛选', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              _buildRangeFilter(start, end),
+              const SizedBox(height: 8),
+              _buildRangeLogs(logs),
+              const SizedBox(height: 24),
+              const Text('观看作品时间轴', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 4),
+              Text('按分类分开显示观看时间', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, children: [
+                for (final cat in const ['番剧', '漫画', '小说'])
+                  ChoiceChip(
+                    label: Text(cat),
+                    selected: _timelineCategory == cat,
+                    onSelected: (_) => setState(() => _timelineCategory = cat),
+                  ),
+              ]),
+              const SizedBox(height: 8),
+              _buildTimeline(_timelineCategory),
             ]);
           }),
         ]),
@@ -2533,6 +3080,7 @@ class _VolumeManagerPageState extends State<VolumeManagerPage> {
       'status': status,
       'cover': v['cover']?.toString() ?? '',
       'note': v['note']?.toString() ?? '',
+      'sessions': _normalizeSessions(v['sessions']),
     };
   }
 
@@ -2798,6 +3346,7 @@ class _VolumeEditPageState extends State<VolumeEditPage> {
   late String _status;
   late String _cover;
   late bool _finished;
+  late List<Map<String, String>> _sessions;
 
   @override
   void initState() {
@@ -2817,6 +3366,7 @@ class _VolumeEditPageState extends State<VolumeEditPage> {
     _cover = widget.volume['cover']?.toString() ?? '';
     _finished = _status == '已读';
     if (_finished) _progressController.clear();
+    _sessions = _normalizeSessions(widget.volume['sessions']);
   }
 
   @override
@@ -2860,6 +3410,46 @@ class _VolumeEditPageState extends State<VolumeEditPage> {
     }
   }
 
+  Future<void> _pickVolumeDate(int index, String key) async {
+    final now = DateTime.now();
+    final current = _parseYmd(_sessions[index][key] ?? '');
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current ?? now,
+      firstDate: DateTime(1900),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _sessions[index][key] = _formatYmd(picked));
+  }
+
+  Widget _buildVolumeDateField(int index, String key, String label) {
+    final cs = Theme.of(context).colorScheme;
+    final value = _sessions[index][key] ?? '';
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: () => _pickVolumeDate(index, key),
+        child: InputDecorator(
+          decoration: InputDecoration(
+            labelText: label,
+            border: const OutlineInputBorder(),
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+            suffixIcon: const Icon(Icons.calendar_today, size: 18),
+          ),
+          child: Text(
+            value.isEmpty ? '请选择日期' : value,
+            style: TextStyle(
+              fontSize: 14,
+              color: value.isEmpty ? cs.onSurfaceVariant : cs.onSurface,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _save() {
     final result = <String, dynamic>{
       'name': _nameController.text.trim().isEmpty
@@ -2869,6 +3459,7 @@ class _VolumeEditPageState extends State<VolumeEditPage> {
       'status': _finished ? '已读' : _status,
       'cover': _cover,
       'note': _noteController.text.trim(),
+      'sessions': _normalizeSessions(_sessions),
     };
     Navigator.pop(context, result);
   }
@@ -2974,6 +3565,32 @@ class _VolumeEditPageState extends State<VolumeEditPage> {
               border: OutlineInputBorder(),
             ),
           ),
+          const SizedBox(height: 20),
+          Row(children: [
+            const Expanded(child: Text('观看记录（可多段）', style: TextStyle(fontWeight: FontWeight.bold))),
+            TextButton.icon(
+              onPressed: () => setState(() => _sessions.add({'start': '', 'end': ''})),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('添加记录'),
+            ),
+          ]),
+          if (_sessions.isEmpty)
+            Text('这一卷还没有观看记录', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant))
+          else
+            for (var i = 0; i < _sessions.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(children: [
+                  _buildVolumeDateField(i, 'start', '开始日期'),
+                  const SizedBox(width: 8),
+                  _buildVolumeDateField(i, 'end', '结束日期'),
+                  IconButton(
+                    tooltip: '删除这段记录',
+                    icon: const Icon(Icons.remove_circle, color: Colors.red),
+                    onPressed: () => setState(() => _sessions.removeAt(i)),
+                  ),
+                ]),
+              ),
           const SizedBox(height: 20),
           if (_cover.isNotEmpty)
             Center(
